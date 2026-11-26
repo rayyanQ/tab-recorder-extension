@@ -1,25 +1,16 @@
 {
-  "name": "Hello Extensions",
-  "description": "Base Level Extension",
+  "name": "Tab Recorder",
+  "description": "Record the active tab with optional tab audio and microphone. Saves a WebM file to Downloads.",
   "version": "1.0",
   "manifest_version": 3,
+  "minimum_chrome_version": "116",
   "action": {
-    "default_popup": "hello.html",
+    "default_popup": "popup.html",
+    "default_title": "Tab Recorder",
     "default_icon": "hello_extensions.png"
   },
   "background": {
-    "service_worker": "./service-worker/service-worker.js",
-    "type": "module"
+    "service_worker": "background.js"
   },
-  "permissions": ["storage", "alarms", "identity"],
-  "minimum_chrome_version": "102",
-  "omnibox": {
-    "keyword": "api"
-  },
-  "content_scripts": [
-    {
-      "matches": ["https://developer.chrome.com/docs/extensions/reference/*"],
-      "js": ["content.js"]
-    }
-  ]
+  "permissions": ["tabCapture", "offscreen", "downloads", "storage", "activeTab"]
 }

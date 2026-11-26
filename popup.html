@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Tab Recorder</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Tab Recorder</h1>
+        <p id="status">Ready</p>
+      </header>
+      <p id="timer" hidden>00:00</p>
+      <fieldset id="options">
+        <legend>Audio</legend>
+        <label>
+          <input id="tab-audio" type="checkbox" checked />
+          <span>
+            Tab audio
+            <small>Mutes the tab until you stop</small>
+          </span>
+        </label>
+        <label>
+          <input id="mic" type="checkbox" />
+          <span>
+            Microphone
+            <small>Mixed into the same recording</small>
+          </span>
+        </label>
+      </fieldset>
+      <p id="hint">
+        Recording keeps going if you close this popup. The WebM file is saved
+        to your Downloads folder.
+      </p>
+      <p id="error" role="alert" hidden></p>
+      <button id="toggle" type="button">Start recording</button>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
