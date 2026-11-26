@@ -1,11 +1,17 @@
 let session = null;
+let activeRecordingId = null;
+let workerRequestId = 0;
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || message.target !== "offscreen") return false;
   handleMessage(message)
     .then(sendResponse)
     .catch((error) => {
-      sendResponse({ ok: false, error: describeError(error) });
+      sendResponse({
+        ok: false,
+        error: describeError(error),
+        recordingId: activeRecordingId,
+      });
     });
   return true;
 });
@@ -13,10 +19,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 async function handleMessage(message) {
   switch (message.type) {
     case "start-recording":
-      await startRecording(message);
-      return { ok: true };
+      return startRecording(message);
     case "stop-recording":
-      return { ok: true, filename: await stopRecording() };
+      return { ok: true, ...(await stopRecording()) };
     case "get-status":
       return { ok: true, recording: session !== null };
     default:
@@ -30,6 +35,11 @@ async function startRecording(options) {
 
   const recordTabAudio = Boolean(options.recordTabAudio);
   const recordMic = Boolean(options.recordMic);
+  const audioOnly = Boolean(options.audioOnly);
+  if (audioOnly && !recordTabAudio && !recordMic) {
+    throw new Error("Audio-only recording needs tab audio or a microphone.");
+  }
+
   const parts = {
     tabStream: null,
     micStream: null,
@@ -37,6 +47,8 @@ async function startRecording(options) {
     sources: [],
     mixedStream: null,
   };
+  let worker = null;
+  let recordingId = null;
 
   try {
     if (recordMic) {
@@ -65,7 +77,7 @@ async function startRecording(options) {
     });
 
     const videoTracks = parts.tabStream.getVideoTracks();
-    if (videoTracks.length === 0) {
+    if (!audioOnly && videoTracks.length === 0) {
       throw new Error("This tab did not provide video.");
     }
 
@@ -95,20 +107,48 @@ async function startRecording(options) {
       parts.mixedStream = recordStream;
     }
 
-    const hasAudio = recordStream.getAudioTracks().length > 0;
-    const mimeType = chooseMimeType(hasAudio);
-    const recorder = new MediaRecorder(recordStream, { mimeType });
-    const chunks = [];
+    if (audioOnly) {
+      const audioTracks = recordStream.getAudioTracks();
+      if (audioTracks.length === 0) {
+        throw new Error("Audio-only recording needs tab audio or a microphone.");
+      }
+      recordStream = new MediaStream(audioTracks);
+    }
 
+    const hasAudio = recordStream.getAudioTracks().length > 0;
+    const mimeType = chooseMimeType(audioOnly, hasAudio);
+    recordingId = crypto.randomUUID();
+    const filename = createFilename();
+    const createdAt = Date.now();
+    await putRecording({
+      id: recordingId,
+      filename,
+      mimeType,
+      bytesWritten: 0,
+      status: "recording",
+      audioOnly,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    activeRecordingId = recordingId;
+
+    worker = new Worker(chrome.runtime.getURL("recording-writer.js"));
+    await callWorker(worker, { type: "open", recordingId });
+
+    const recorder = new MediaRecorder(recordStream, { mimeType });
     session = {
       recorder,
-      chunks,
+      worker,
+      writes: Promise.resolve(),
+      writeError: null,
+      recordingId,
+      filename,
       tabStream: parts.tabStream,
       micStream: parts.micStream,
       audioContext: parts.audioContext,
       sources: parts.sources,
       mixedStream: parts.mixedStream,
-      filename: null,
+      writerClosed: false,
       done: null,
       resolveDone: null,
       rejectDone: null,
@@ -116,12 +156,17 @@ async function startRecording(options) {
     };
 
     recorder.addEventListener("dataavailable", (event) => {
-      if (event.data && event.data.size > 0) chunks.push(event.data);
+      if (!event.data || event.data.size === 0 || !session) return;
+      appendChunk(event.data).catch((error) => {
+        if (!session) return;
+        session.writeError = error;
+        finishSession().catch(() => {});
+      });
     });
     recorder.addEventListener("stop", () => {
       const current = session;
       persistSession().then(
-        (filename) => current && current.resolveDone && current.resolveDone(filename),
+        (saved) => current && current.resolveDone && current.resolveDone(saved),
         (error) => current && current.rejectDone && current.rejectDone(error)
       );
     });
@@ -129,21 +174,42 @@ async function startRecording(options) {
       finishSession().catch(() => {});
     });
 
+    for (const track of parts.tabStream.getTracks()) {
+      track.addEventListener("ended", () => {
+        finishSession().catch(() => {});
+      });
+    }
+
     recorder.start(1000);
-    videoTracks[0].addEventListener("ended", () => {
-      finishSession().catch(() => {});
-    });
+    return { ok: true, recordingId, filename };
   } catch (error) {
     const current = session;
     session = null;
+    if (worker) await closeWriter({ worker, writerClosed: false });
+    if (recordingId) await deleteRecording(recordingId).catch(() => {});
+    activeRecordingId = null;
     releaseParts(current || parts);
     throw error;
   }
 }
 
+function appendChunk(blob) {
+  const current = session;
+  if (!current) return Promise.resolve();
+  current.writes = current.writes.then(async () => {
+    const result = await callWorker(current.worker, { type: "append", blob });
+    await updateRecording(current.recordingId, {
+      bytesWritten: result.size,
+      updatedAt: Date.now(),
+    });
+  });
+  return current.writes;
+}
+
 async function stopRecording() {
-  if (!session) return null;
-  return finishSession();
+  if (!session) return { recordingId: activeRecordingId, filename: null, byteLength: 0 };
+  const saved = await finishSession();
+  return saved || { recordingId: activeRecordingId, filename: null, byteLength: 0 };
 }
 
 function finishSession() {
@@ -158,7 +224,7 @@ function finishSession() {
 
   const finishNow = () => {
     persistSession().then(
-      (filename) => current.resolveDone(filename),
+      (saved) => current.resolveDone(saved),
       (error) => current.rejectDone(error)
     );
   };
@@ -182,23 +248,42 @@ function persistSession() {
 
   const current = session;
   current.persisted = (async () => {
-    const blob = new Blob(current.chunks, { type: "video/webm" });
-    if (blob.size === 0) throw new Error("The recording was empty.");
-    const filename = createFilename();
-    current.filename = filename;
-    await downloadBlob(blob, filename);
-    return filename;
-  })().finally(() => {
-    releaseParts(current);
-    if (session === current) session = null;
-  });
+    try {
+      await current.writes;
+      if (current.writeError) throw current.writeError;
+      await closeWriter(current);
+      const record = await getRecording(current.recordingId);
+      if (!record || !record.bytesWritten) throw new Error("The recording was empty.");
+      await updateRecording(current.recordingId, {
+        status: "ready",
+        bytesWritten: record.bytesWritten,
+        updatedAt: Date.now(),
+      });
+      return {
+        recordingId: current.recordingId,
+        filename: current.filename,
+        byteLength: record.bytesWritten,
+      };
+    } finally {
+      await closeWriter(current);
+      releaseParts(current);
+      if (session === current) session = null;
+    }
+  })();
 
   current.persisted.then(
-    (filename) => notify({ source: "offscreen", type: "recording-saved", filename }),
+    (saved) =>
+      notify({
+        source: "offscreen",
+        type: "recording-saved",
+        recordingId: saved.recordingId,
+        filename: saved.filename,
+      }),
     (error) =>
       notify({
         source: "offscreen",
         type: "recording-failed",
+        recordingId: current.recordingId,
         error: describeError(error),
       })
   );
@@ -206,11 +291,65 @@ function persistSession() {
   return current.persisted;
 }
 
-function chooseMimeType(hasAudio) {
-  const candidates = hasAudio
-    ? ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm"]
-    : ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"];
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "video/webm";
+function callWorker(worker, message) {
+  return new Promise((resolve, reject) => {
+    const id = ++workerRequestId;
+    let settled = false;
+
+    function finish(error, result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      worker.removeEventListener("message", onMessage);
+      worker.removeEventListener("error", onError);
+      if (error) reject(error);
+      else resolve(result);
+    }
+
+    const timeout = setTimeout(() => {
+      finish(new Error("Saving the recording timed out."));
+    }, 60000);
+
+    function onMessage(event) {
+      if (!event.data || event.data.id !== id) return;
+      if (event.data.ok) finish(null, event.data);
+      else finish(new Error(event.data.error || "Could not write the recording."));
+    }
+
+    function onError() {
+      finish(new Error("Could not write the recording."));
+    }
+
+    worker.addEventListener("message", onMessage);
+    worker.addEventListener("error", onError);
+    try {
+      worker.postMessage({ ...message, id });
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error("Could not write the recording."));
+    }
+  });
+}
+
+async function closeWriter(current) {
+  if (!current || current.writerClosed) return;
+  current.writerClosed = true;
+  if (current.worker) {
+    try {
+      await callWorker(current.worker, { type: "close" });
+    } catch {
+      // The writer is already gone.
+    }
+    current.worker.terminate();
+  }
+}
+
+function chooseMimeType(audioOnly, hasAudio) {
+  const candidates = audioOnly
+    ? ["audio/webm;codecs=opus", "audio/webm"]
+    : hasAudio
+      ? ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm"]
+      : ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || (audioOnly ? "audio/webm" : "video/webm");
 }
 
 function createFilename(date = new Date()) {
@@ -220,63 +359,8 @@ function createFilename(date = new Date()) {
   return `tab-recording-${day}-${time}.webm`;
 }
 
-async function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  try {
-    const downloadId = await chrome.downloads.download({
-      url,
-      filename,
-      saveAs: false,
-    });
-    await waitForDownload(downloadId);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-async function waitForDownload(downloadId) {
-  const lookup = async () => {
-    const [item] = await chrome.downloads.search({ id: downloadId });
-    return item || null;
-  };
-
-  const settle = (item) => {
-    if (!item) return null;
-    if (item.state === "complete") return "complete";
-    if (item.state === "interrupted") return "interrupted";
-    return null;
-  };
-
-  const initial = settle(await lookup());
-  if (initial === "complete") return;
-  if (initial === "interrupted") throw new Error("The download was interrupted.");
-
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (state) => {
-      if (settled) return;
-      settled = true;
-      chrome.downloads.onChanged.removeListener(onChanged);
-      if (state === "interrupted") reject(new Error("The download was interrupted."));
-      else resolve();
-    };
-    const onChanged = (delta) => {
-      if (delta.id !== downloadId || !delta.state) return;
-      if (delta.state.current === "complete" || delta.state.current === "interrupted") {
-        finish(delta.state.current);
-      }
-    };
-    chrome.downloads.onChanged.addListener(onChanged);
-    lookup()
-      .then((item) => {
-        const state = settle(item);
-        if (state) finish(state);
-      })
-      .catch(() => {});
-  });
-}
-
 function releaseParts(parts) {
+  if (!parts) return;
   stopStream(parts.tabStream);
   stopStream(parts.micStream);
   stopStream(parts.mixedStream);

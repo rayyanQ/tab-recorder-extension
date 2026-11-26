@@ -13,7 +13,14 @@
       </header>
       <p id="timer" hidden>00:00</p>
       <fieldset id="options">
-        <legend>Audio</legend>
+        <legend>Recording</legend>
+        <label>
+          <input id="audio-only" type="checkbox" />
+          <span>
+            Audio only
+            <small>Saves sound without the tab video</small>
+          </span>
+        </label>
         <label>
           <input id="tab-audio" type="checkbox" checked />
           <span>
@@ -22,20 +29,22 @@
           </span>
         </label>
         <label>
-          <input id="mic" type="checkbox" />
+          <input id="mic" type="checkbox" checked />
           <span>
             Microphone
-            <small>Mixed into the same recording</small>
+            <small>Chrome asks for access in a separate tab</small>
           </span>
         </label>
       </fieldset>
       <p id="hint">
-        Recording keeps going if you close this popup. The WebM file is saved
-        to your Downloads folder.
+        Recording is stored on disk while it runs, even if this popup closes.
+        A copy is saved to your Downloads folder when you stop.
       </p>
       <p id="error" role="alert" hidden></p>
       <button id="toggle" type="button">Start recording</button>
     </main>
+    <script src="recording-store.js"></script>
+    <script src="save-file.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

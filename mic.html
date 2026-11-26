@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Allow microphone</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        color: #1c1b1f;
+        background: #f4f5f7;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+      }
+
+      main {
+        width: min(440px, calc(100% - 32px));
+        padding: 20px;
+        border: 1px solid #e1e3e6;
+        border-radius: 12px;
+        background: #fff;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+      }
+
+      p {
+        margin: 0 0 16px;
+        color: #5f6368;
+        font-size: 14px;
+        line-height: 1.45;
+      }
+
+      button {
+        height: 40px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 999px;
+        background: #c5221f;
+        color: #fff;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      button.secondary {
+        margin-left: 8px;
+        background: #1c1b1f;
+      }
+
+      button:disabled {
+        opacity: 0.65;
+        cursor: progress;
+      }
+
+      button:focus-visible {
+        outline: 2px solid #1a73e8;
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Allow the microphone</h1>
+      <p id="status">
+        Tab Recorder mixes your voice into the tab recording. Chrome can only
+        ask for the microphone from this page.
+      </p>
+      <button id="allow" type="button">Allow microphone</button>
+      <button id="settings" type="button" class="secondary" hidden>
+        Open microphone settings
+      </button>
+    </main>
+    <script src="mic.js"></script>
+  </body>
+</html>

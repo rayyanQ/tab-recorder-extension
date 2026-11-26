@@ -3,6 +3,7 @@ const timerEl = document.querySelector("#timer");
 const errorEl = document.querySelector("#error");
 const tabAudioEl = document.querySelector("#tab-audio");
 const micEl = document.querySelector("#mic");
+const audioOnlyEl = document.querySelector("#audio-only");
 const optionsEl = document.querySelector("#options");
 const toggleEl = document.querySelector("#toggle");
 
@@ -12,11 +13,38 @@ let timerId = null;
 let localError = "";
 let busy = false;
 
+async function micPermissionState() {
+  try {
+    const status = await navigator.permissions.query({ name: "microphone" });
+    return status.state;
+  } catch {
+    return "prompt";
+  }
+}
+
+async function openMicPage() {
+  const url = chrome.runtime.getURL("mic.html");
+  try {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ["TAB"],
+      documentUrls: [url],
+    });
+    const tabId = contexts[0] && contexts[0].tabId;
+    if (tabId) {
+      await chrome.tabs.update(tabId, { active: true });
+      return;
+    }
+  } catch {
+    // Open a new tab below.
+  }
+  await chrome.tabs.create({ url, active: true });
+}
+
 function describeError(error) {
   const name = error && error.name ? error.name : "";
   const message = error instanceof Error ? error.message : String(error);
-  if (name === "NotAllowedError" || /permission/i.test(message)) {
-    return "Microphone permission was denied.";
+  if (name === "NotAllowedError") {
+    return "Chrome blocked the microphone. Allow it in the microphone tab, then try again.";
   }
   if (name === "NotFoundError") {
     return "No microphone was found.";
@@ -74,6 +102,7 @@ function render() {
   toggleEl.setAttribute("aria-pressed", recording ? "true" : "false");
   tabAudioEl.disabled = recording;
   micEl.disabled = recording;
+  audioOnlyEl.disabled = recording;
   optionsEl.disabled = recording;
   if (recording && startedAt) {
     timerEl.hidden = false;
@@ -103,9 +132,12 @@ async function refresh() {
     statusEl.textContent = `Recording “${title}”`;
     if (typeof state.recordTabAudio === "boolean") tabAudioEl.checked = state.recordTabAudio;
     if (typeof state.recordMic === "boolean") micEl.checked = state.recordMic;
+    if (typeof state.audioOnly === "boolean") audioOnlyEl.checked = state.audioOnly;
     localError = "";
   } else {
-    statusEl.textContent = "Ready";
+    statusEl.textContent = state && state.notice ? state.notice : "Ready";
+    const stored = await chrome.storage.session.get("micWanted");
+    micEl.checked = stored.micWanted !== false;
   }
   setError((state && state.error) || localError);
   render();
@@ -113,20 +145,46 @@ async function refresh() {
 }
 
 micEl.addEventListener("change", async () => {
-  if (!micEl.checked || recording) return;
-  micEl.disabled = true;
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    stream.getTracks().forEach((track) => track.stop());
+  if (recording) return;
+  if (!micEl.checked) {
+    await chrome.storage.session.set({ micWanted: false });
     localError = "";
     setError("");
-  } catch (error) {
-    micEl.checked = false;
-    localError = describeError(error);
-    setError(localError);
-  } finally {
-    micEl.disabled = recording;
+    return;
   }
+
+  const micState = await micPermissionState();
+  if (micState === "granted") {
+    await chrome.storage.session.set({ micWanted: true });
+    localError = "";
+    setError("");
+    return;
+  }
+
+  if (micState === "denied") {
+    micEl.checked = false;
+    localError =
+      "Chrome blocked the microphone. Allow Tab Recorder in microphone settings, then turn it on again.";
+    setError(localError);
+    await openMicPage();
+    return;
+  }
+
+  localError = "Allow the microphone in the tab that just opened, then turn it on again.";
+  setError(localError);
+  await openMicPage();
+});
+
+chrome.storage.session.onChanged.addListener((changes) => {
+  if (recording || !changes.micWanted) return;
+  micPermissionState().then((micState) => {
+    micEl.checked = Boolean(changes.micWanted.newValue) && micState === "granted";
+    if (micEl.checked) {
+      localError = "";
+      setError("");
+      statusEl.textContent = "Microphone allowed";
+    }
+  });
 });
 
 toggleEl.addEventListener("click", async () => {
@@ -139,10 +197,20 @@ toggleEl.addEventListener("click", async () => {
     if (recording) {
       statusEl.textContent = "Saving…";
       const response = await chrome.runtime.sendMessage({ type: "stop" });
-      if (!response || !response.ok) {
-        throw new Error((response && response.error) || "Could not stop recording.");
+      if (response && response.recordingId) {
+        try {
+          savedName = (await saveRecordingFile(response.recordingId)) || "";
+        } catch (error) {
+          const fallback = await chrome.runtime
+            .sendMessage({ type: "save-recording", recordingId: response.recordingId })
+            .catch(() => null);
+          savedName = (fallback && fallback.filename) || "";
+          if (!savedName) throw error;
+        }
       }
-      savedName = response.filename || "";
+      if (!savedName) {
+        throw new Error((response && !response.ok && response.error) || "The recording was empty.");
+      }
     } else {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab || !tab.id) throw new Error("No active tab to record.");
@@ -151,11 +219,21 @@ toggleEl.addEventListener("click", async () => {
 
       const recordTabAudio = tabAudioEl.checked;
       const recordMic = micEl.checked;
+      const audioOnly = audioOnlyEl.checked;
       const preparePromise = chrome.runtime.sendMessage({ type: "prepare" }).catch(() => {});
+      if (audioOnly && !recordTabAudio && !recordMic) {
+        throw new Error("Audio-only recording needs tab audio or a microphone.");
+      }
       if (recordMic) {
-        statusEl.textContent = "Allow the microphone…";
-        const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mic.getTracks().forEach((track) => track.stop());
+        const micState = await micPermissionState();
+        if (micState !== "granted") {
+          await openMicPage();
+          throw new Error(
+            micState === "denied"
+              ? "Chrome blocked the microphone. Allow Tab Recorder in microphone settings, then start again."
+              : "Allow the microphone in the tab that just opened, then start again."
+          );
+        }
       }
 
       statusEl.textContent = "Starting…";
@@ -167,6 +245,7 @@ toggleEl.addEventListener("click", async () => {
         streamId,
         recordTabAudio,
         recordMic,
+        audioOnly,
         tabTitle: tab.title || "Tab",
       });
       if (!response || !response.ok) {

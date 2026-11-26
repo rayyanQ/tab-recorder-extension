@@ -1,3 +1,5 @@
+importScripts("recording-store.js");
+
 const OFFSCREEN_URL = "offscreen.html";
 const STATE_KEY = "recordingState";
 
@@ -6,8 +8,11 @@ const EMPTY_STATE = {
   startedAt: null,
   tabTitle: null,
   recordTabAudio: true,
-  recordMic: false,
+  recordMic: true,
+  audioOnly: false,
+  recordingId: null,
   error: null,
+  notice: null,
 };
 
 let creatingOffscreen = null;
@@ -91,13 +96,15 @@ async function closeOffscreen() {
   return closingOffscreen;
 }
 
-async function markIdle(error) {
+async function markIdle(error, notice) {
   const previous = await readState();
   await writeState({
     ...EMPTY_STATE,
     recordTabAudio: previous.recordTabAudio,
-    recordMic: previous.recordMic,
+    recordMic: previous.recordMic !== false,
+    audioOnly: Boolean(previous.audioOnly),
     error: error || null,
+    notice: notice || null,
   });
   await closeOffscreen();
 }
@@ -129,8 +136,7 @@ async function getState() {
     alive = false;
   }
   if (!alive) {
-    await markIdle(state.error || "Recording stopped unexpectedly.");
-    return { ok: true, ...(await readState()) };
+    return abandonActiveRecording(state, "Saved the partial recording to Downloads.");
   }
 
   return { ok: true, ...state };
@@ -155,8 +161,8 @@ async function startRecording(message) {
   if (state.recording) {
     return { ok: false, error: "A recording is already in progress." };
   }
-  if (state.error) {
-    await writeState({ ...state, error: null });
+  if (state.error || state.notice) {
+    await writeState({ ...state, error: null, notice: null });
   }
   if (!message.streamId) {
     return { ok: false, error: "Missing tab capture stream." };
@@ -170,6 +176,7 @@ async function startRecording(message) {
       streamId: message.streamId,
       recordTabAudio: Boolean(message.recordTabAudio),
       recordMic: Boolean(message.recordMic),
+      audioOnly: Boolean(message.audioOnly),
     });
   } catch (error) {
     await closeOffscreen();
@@ -193,42 +200,171 @@ async function startRecording(message) {
     tabTitle: message.tabTitle || "Tab",
     recordTabAudio: Boolean(message.recordTabAudio),
     recordMic: Boolean(message.recordMic),
+    audioOnly: Boolean(message.audioOnly),
+    recordingId: response.recordingId || null,
     error: null,
+    notice: null,
   });
   return { ok: true };
 }
 
+const downloads = new Map();
+const saverWaiters = new Map();
+const popupWillSave = new Set();
+
 async function stopRecording() {
   stopInFlight = true;
+  let recordingId = null;
   try {
     const response = await sendToOffscreen({
       target: "offscreen",
       type: "stop-recording",
     });
+    recordingId = (response && response.recordingId) || (await readState()).recordingId;
+    if (recordingId) popupWillSave.add(recordingId);
     if (!response || !response.ok) {
-      const error = (response && response.error) || "Could not save the recording.";
-      await markIdle(error);
-      return { ok: false, error };
+      await markIdle((response && response.error) || "Could not save the recording.");
+      return {
+        ok: false,
+        error: (response && response.error) || "Could not save the recording.",
+        recordingId,
+      };
     }
     await markIdle(null);
-    return { ok: true, filename: response.filename || null };
+    return { ok: true, recordingId, filename: response.filename || null };
   } catch (error) {
+    const state = await readState();
+    recordingId = recordingId || state.recordingId;
+    if (recordingId) popupWillSave.add(recordingId);
     const message = error instanceof Error ? error.message : "Could not save the recording.";
     await markIdle(message);
-    return { ok: false, error: message };
+    return { ok: false, error: message, recordingId };
   } finally {
     stopInFlight = false;
   }
 }
 
 async function onOffscreenEvent(message) {
-  if (stopInFlight) return;
+  if (stopInFlight || popupWillSave.has(message.recordingId)) return;
   if (message.type === "recording-saved") {
-    await markIdle(null);
+    try {
+      await downloadRecording(message.recordingId);
+      await markIdle(null);
+    } catch (error) {
+      await markIdle(error instanceof Error ? error.message : "Could not save the recording.");
+    }
     return;
   }
   if (message.type === "recording-failed") {
-    await markIdle(message.error || "Could not save the recording.");
+    const recovered = await savePartial(message.recordingId);
+    await markIdle(
+      recovered ? null : message.error || "Could not save the recording.",
+      recovered ? "Saved the partial recording to Downloads." : null
+    );
+  }
+}
+
+async function downloadRecording(recordingId) {
+  if (!recordingId) return null;
+  if (downloads.has(recordingId)) return downloads.get(recordingId);
+  const task = downloadRecordingOnce(recordingId);
+  downloads.set(recordingId, task);
+  try {
+    return await task;
+  } catch (error) {
+    downloads.delete(recordingId);
+    throw error;
+  }
+}
+
+async function downloadRecordingOnce(recordingId) {
+  const record = await getRecording(recordingId);
+  if (!record || record.status === "saved") return null;
+  const result = waitForSaver(recordingId);
+  try {
+    await chrome.tabs.create({
+      url: `${chrome.runtime.getURL("saver.html")}?id=${encodeURIComponent(recordingId)}`,
+      active: false,
+    });
+  } catch (error) {
+    const waiter = saverWaiters.get(recordingId);
+    if (waiter) waiter.reject(error);
+    throw error;
+  }
+  return result;
+}
+
+function waitForSaver(recordingId) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      saverWaiters.delete(recordingId);
+      reject(new Error("Could not save the recording."));
+    }, 5 * 60 * 1000);
+    saverWaiters.set(recordingId, {
+      resolve: (filename) => {
+        clearTimeout(timeout);
+        saverWaiters.delete(recordingId);
+        resolve(filename || null);
+      },
+      reject: (error) => {
+        clearTimeout(timeout);
+        saverWaiters.delete(recordingId);
+        reject(error instanceof Error ? error : new Error("Could not save the recording."));
+      },
+    });
+  });
+}
+
+function deliverSaverResult(message) {
+  const waiter = saverWaiters.get(message.recordingId);
+  if (!waiter) return;
+  if (message.ok) waiter.resolve(message.filename || null);
+  else waiter.reject(new Error(message.error || "Could not save the recording."));
+}
+
+async function savePartial(recordingId) {
+  if (!recordingId) return null;
+  try {
+    return await downloadRecording(recordingId);
+  } catch {
+    return null;
+  }
+}
+
+async function abandonActiveRecording(state, notice) {
+  let filename = null;
+  if (state.recordingId) {
+    await updateRecording(state.recordingId, { status: "interrupted", updatedAt: Date.now() }).catch(() => {});
+    filename = await savePartial(state.recordingId);
+  }
+  await markIdle(filename ? null : "Recording stopped unexpectedly.", filename ? notice : null);
+  return { ok: true, ...(await readState()) };
+}
+
+async function recoverAbandonedRecordings() {
+  let recovered = false;
+  try {
+    const alive = await hasOffscreen().catch(() => false);
+    const state = await readState();
+    const rows = await listRecordings();
+    for (const row of rows) {
+      if (!row || row.status === "saved") continue;
+      if (row.status === "recording" && alive && (!state.recordingId || state.recordingId === row.id)) {
+        continue;
+      }
+      if (row.status === "recording") {
+        await updateRecording(row.id, { status: "interrupted", updatedAt: Date.now() });
+      }
+      const filename = await savePartial(row.id);
+      if (filename) recovered = true;
+    }
+  } catch {
+    return;
+  }
+  if (!recovered) return;
+  const state = await readState();
+  if (!state.recording) {
+    await writeState({ ...state, notice: "Saved the partial recording to Downloads." });
   }
 }
 
@@ -245,6 +381,9 @@ async function onPopupMessage(message) {
       return startRecording(message);
     case "stop":
       return stopRecording();
+    case "save-recording":
+      popupWillSave.delete(message.recordingId);
+      return { ok: true, filename: await downloadRecording(message.recordingId) };
     default:
       return { ok: false, error: "Unknown request." };
   }
@@ -252,9 +391,31 @@ async function onPopupMessage(message) {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || message.target === "offscreen") return false;
-  if (message.source === "offscreen") {
-    enqueue(() => onOffscreenEvent(message)).catch(() => {});
+  if (message.source === "saver") {
+    deliverSaverResult(message);
+    sendResponse({ ok: true });
     return false;
+  }
+  if (message.source === "offscreen") {
+    enqueue(() => onOffscreenEvent(message))
+      .then(() => {
+        try {
+          sendResponse({ ok: true });
+        } catch {
+          // The recorder closed before the save finished.
+        }
+      })
+      .catch((error) => {
+        try {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : "Could not save the recording.",
+          });
+        } catch {
+          // The recorder closed before the save finished.
+        }
+      });
+    return true;
   }
   enqueue(() => onPopupMessage(message))
     .then((result) => {
@@ -278,6 +439,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 restoreBadge();
+recoverAbandonedRecordings();
 
 async function restoreBadge() {
   try {

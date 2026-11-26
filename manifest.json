@@ -3,7 +3,7 @@
   "description": "Record the active tab with optional tab audio and microphone. Saves a WebM file to Downloads.",
   "version": "1.0",
   "manifest_version": 3,
-  "minimum_chrome_version": "116",
+  "minimum_chrome_version": "120",
   "action": {
     "default_popup": "popup.html",
     "default_title": "Tab Recorder",
