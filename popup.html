@@ -12,6 +12,13 @@
         <p id="status">Ready</p>
       </header>
       <p id="timer" hidden>00:00</p>
+      <section id="account" aria-label="Google account">
+        <p id="account-email" hidden></p>
+        <p id="account-status">Checking Google account…</p>
+        <button id="sign-in" type="button" hidden>Sign in with Google</button>
+        <button id="retry-folder" type="button" hidden>Retry Drive folder</button>
+        <button id="sign-out" type="button" hidden>Sign out</button>
+      </section>
       <fieldset id="options">
         <legend>Recording</legend>
         <label>
@@ -43,6 +50,8 @@
       <p id="error" role="alert" hidden></p>
       <button id="toggle" type="button">Start recording</button>
     </main>
+    <script src="google-auth.js"></script>
+    <script src="drive-folder.js"></script>
     <script src="recording-store.js"></script>
     <script src="save-file.js"></script>
     <script src="popup.js"></script>

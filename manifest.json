@@ -4,6 +4,7 @@
   "version": "1.0",
   "manifest_version": 3,
   "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjIUI6mX/lvWiAtGDUVnTPN+NE/9M/GAos+CM3yWAj1xwYzd0wC6/RvfVmIUIckpdaEjLJeYnT0NneMC9GUBWzv+vOliYZ7DnJsV56DhRT6i7cqtg2jD+140l0jvqK38Ps8ZdzGCpb5rvnT5/WOK6rAWZCn09qCTwu5Uzp4ds8v372hzNyZg0+Hm+yN7rhY/djxtsDHzolsozdM+gSQqlqMUbZq39rM5QT3I95w+EeejOkzqgIkRjkuSnf9FUS9qY6rPbvmRHDHec9MzbDj1Yuk8ghCP6KaGMukseOD9Lg4dr211fEXRzObJtPvGUtCMYoCT1ImDl6zFTM/afLLXyDwIDAQAB",
   "action": {
     "default_popup": "popup.html",
     "default_title": "Tab Recorder",
@@ -12,5 +13,20 @@
   "background": {
     "service_worker": "background.js"
   },
-  "permissions": ["tabCapture", "offscreen", "downloads", "storage", "activeTab"]
+  "permissions": [
+    "tabCapture",
+    "offscreen",
+    "downloads",
+    "storage",
+    "activeTab",
+    "identity"
+  ],
+  "host_permissions": [
+    "https://oauth2.googleapis.com/*",
+    "https://www.googleapis.com/*"
+  ],
+  "oauth2": {
+    "client_id": "1000597354656-60tpih93q8duu1als1q5js194ah3qkg7.apps.googleusercontent.com",
+    "scopes": ["openid", "email", "https://www.googleapis.com/auth/drive.file"]
+  }
 }

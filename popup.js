@@ -6,12 +6,25 @@ const micEl = document.querySelector("#mic");
 const audioOnlyEl = document.querySelector("#audio-only");
 const optionsEl = document.querySelector("#options");
 const toggleEl = document.querySelector("#toggle");
+const accountEmailEl = document.querySelector("#account-email");
+const accountStatusEl = document.querySelector("#account-status");
+const signInEl = document.querySelector("#sign-in");
+const retryFolderEl = document.querySelector("#retry-folder");
+const signOutEl = document.querySelector("#sign-out");
 
 let recording = false;
 let startedAt = null;
 let timerId = null;
 let localError = "";
 let busy = false;
+let accountBusy = false;
+let signInReady = false;
+let account = {
+  mode: "pending",
+  email: "",
+  detail: "Checking Google account…",
+  error: false,
+};
 
 async function micPermissionState() {
   try {
@@ -295,4 +308,195 @@ chrome.runtime.onMessage.addListener((message) => {
   }
 });
 
+function renderAccount() {
+  const signedOut = account.mode === "signed-out";
+  accountEmailEl.hidden = !account.email;
+  accountEmailEl.textContent = account.email || "";
+  accountStatusEl.textContent = account.detail;
+  accountStatusEl.classList.toggle("is-error", Boolean(account.error));
+  signInEl.hidden = !signedOut;
+  signInEl.disabled = accountBusy || !signInReady;
+  retryFolderEl.hidden = account.mode !== "folder-error";
+  retryFolderEl.disabled = accountBusy;
+  signOutEl.hidden = signedOut || account.mode === "pending";
+  signOutEl.disabled = accountBusy;
+}
+
+function showSignedOut(detail, isError) {
+  account = {
+    mode: "signed-out",
+    email: "",
+    detail,
+    error: Boolean(isError),
+  };
+}
+
+async function connectDrive(session) {
+  account = {
+    mode: "pending",
+    email: session.email,
+    detail: "Connecting Drive…",
+    error: false,
+  };
+  renderAccount();
+  try {
+    const token = await getGoogleAccessToken();
+    if (!token) {
+      await prepareGoogleSignIn();
+      signInReady = true;
+      showSignedOut("Google sign-in expired. Sign in again.", true);
+      return;
+    }
+    await ensureDriveFolder(token, session.sub);
+    account = {
+      mode: "ready",
+      email: session.email,
+      detail: "Drive folder ready",
+      error: false,
+    };
+  } catch (error) {
+    account = {
+      mode: "folder-error",
+      email: session.email,
+      detail: describeError(error),
+      error: true,
+    };
+  }
+}
+
+async function restoreAccount() {
+  await discardLegacyGoogleSession();
+  if (!googleClientConfigured()) {
+    signInReady = true;
+    showSignedOut(
+      "Add the Chrome extension client id in manifest.json. Recording still works without signing in.",
+      false
+    );
+    renderAccount();
+    return;
+  }
+  const existing = await getStoredGoogleSession();
+  try {
+    const session = await restoreGoogleSession();
+    if (!session) {
+      await prepareGoogleSignIn();
+      signInReady = true;
+      showSignedOut(
+        existing
+          ? "Google sign-in expired. Sign in again."
+          : "Recording still works without signing in.",
+        Boolean(existing)
+      );
+      renderAccount();
+      return;
+    }
+    await connectDrive(session);
+    renderAccount();
+  } catch (error) {
+    if (existing && existing.email) {
+      account = {
+        mode: "folder-error",
+        email: existing.email,
+        detail: describeError(error),
+        error: true,
+      };
+    } else {
+      try {
+        await prepareGoogleSignIn();
+        signInReady = true;
+      } catch {
+        signInReady = false;
+      }
+      showSignedOut(describeError(error), true);
+    }
+    renderAccount();
+  }
+}
+
+signInEl.addEventListener("click", () => {
+  if (accountBusy) return;
+  accountBusy = true;
+  let flow;
+  try {
+    flow = startGoogleSignIn();
+  } catch (error) {
+    accountBusy = false;
+    showSignedOut(describeError(error), true);
+    renderAccount();
+    return;
+  }
+  account = { mode: "pending", email: "", detail: "Signing in…", error: false };
+  renderAccount();
+  flow
+    .then((session) => connectDrive(session))
+    .catch(async (error) => {
+      try {
+        await prepareGoogleSignIn();
+        signInReady = true;
+      } catch {
+        signInReady = false;
+      }
+      showSignedOut(describeError(error), true);
+    })
+    .finally(() => {
+      accountBusy = false;
+      renderAccount();
+    });
+});
+
+retryFolderEl.addEventListener("click", () => {
+  if (accountBusy) return;
+  accountBusy = true;
+  const email = account.email;
+  account = { mode: "pending", email, detail: "Connecting Drive…", error: false };
+  renderAccount();
+  getStoredGoogleSession()
+    .then(async (session) => {
+      if (!session) {
+        await prepareGoogleSignIn();
+        signInReady = true;
+        showSignedOut("Google sign-in expired. Sign in again.", true);
+        return;
+      }
+      await connectDrive(session);
+    })
+    .catch(async (error) => {
+      account = {
+        mode: "folder-error",
+        email,
+        detail: describeError(error),
+        error: true,
+      };
+    })
+    .finally(() => {
+      accountBusy = false;
+      renderAccount();
+    });
+});
+
+signOutEl.addEventListener("click", () => {
+  if (accountBusy) return;
+  accountBusy = true;
+  account = { mode: "pending", email: account.email, detail: "Signing out…", error: false };
+  renderAccount();
+  signOutGoogle()
+    .then(() => prepareGoogleSignIn())
+    .then(() => {
+      signInReady = true;
+      showSignedOut("Recording still works without signing in.", false);
+    })
+    .catch((error) => {
+      signInReady = false;
+      showSignedOut(describeError(error), true);
+    })
+    .finally(() => {
+      accountBusy = false;
+      renderAccount();
+    });
+});
+
 refresh().catch((error) => setError(describeError(error)));
+restoreAccount().catch((error) => {
+  showSignedOut(describeError(error), true);
+  renderAccount();
+});

@@ -93,6 +93,61 @@ label small {
   color: #5f6368;
 }
 
+#account {
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 1px solid #e1e3e6;
+  border-radius: 10px;
+  background: #fff;
+}
+
+#account-email {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+#account-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #5f6368;
+}
+
+#account-status.is-error {
+  color: #8c1d18;
+}
+
+#account button {
+  width: 100%;
+  height: 32px;
+  margin-top: 8px;
+  border: 1px solid #c4c7c5;
+  border-radius: 999px;
+  background: #fff;
+  color: #1c1b1f;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#account button:hover {
+  background: #f4f5f7;
+}
+
+#account button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+#sign-out {
+  border-color: transparent;
+  background: transparent;
+  color: #5f6368;
+}
+
 #error {
   margin: 0 0 12px;
   padding: 8px 10px;
@@ -103,7 +158,7 @@ label small {
   line-height: 1.4;
 }
 
-button {
+#toggle {
   width: 100%;
   height: 40px;
   border: 0;
@@ -116,20 +171,20 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+#toggle:hover {
   background: #a51d1a;
 }
 
-button:disabled {
+#toggle:disabled {
   opacity: 0.65;
   cursor: progress;
 }
 
-button.is-recording {
+#toggle.is-recording {
   background: #1c1b1f;
 }
 
-button.is-recording:hover {
+#toggle.is-recording:hover {
   background: #333;
 }
 
