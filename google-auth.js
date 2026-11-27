@@ -4,12 +4,14 @@ var GOOGLE_CLIENT_PLACEHOLDER =
   "YOUR_CHROME_EXTENSION_CLIENT_ID.apps.googleusercontent.com";
 
 function googleClientId() {
+  if (!chrome.runtime || typeof chrome.runtime.getManifest !== "function") return "";
   const manifest = chrome.runtime.getManifest();
   const id = manifest.oauth2 && manifest.oauth2.client_id;
   return typeof id === "string" ? id.trim() : "";
 }
 
 function googleClientConfigured() {
+  if (isOffscreenPage() || !chrome.runtime || typeof chrome.runtime.getManifest !== "function") return true;
   const id = googleClientId();
   return Boolean(id) && id !== GOOGLE_CLIENT_PLACEHOLDER;
 }
@@ -18,7 +20,67 @@ function prepareGoogleSignIn() {
   return Promise.resolve();
 }
 
+function isOffscreenPage() {
+  try {
+    return /\/offscreen\.html$/i.test(location.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function extensionStorage() {
+  if (isOffscreenPage()) return null;
+  try {
+    return chrome.storage && chrome.storage.local ? chrome.storage.local : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasIdentityMethod(name) {
+  if (isOffscreenPage()) return false;
+  try {
+    return Boolean(chrome.identity && typeof chrome.identity[name] === "function");
+  } catch {
+    return false;
+  }
+}
+
+function askExtension(type, extra) {
+  return chrome.runtime
+    .sendMessage(Object.assign({ source: "upload-bridge", type: type }, extra || {}))
+    .then((response) => {
+      if (!response || response.ok === false) {
+        throw new Error((response && response.error) || "Could not reach the extension.");
+      }
+      return response;
+    });
+}
+
+function storageGet(keys) {
+  const area = extensionStorage();
+  if (area) return area.get(keys);
+  return askExtension("storage-get", { keys: keys }).then((response) => response.stored || {});
+}
+
+function storageSet(items) {
+  const area = extensionStorage();
+  if (area) return area.set(items);
+  return askExtension("storage-set", { items: items });
+}
+
+function storageRemove(keys) {
+  const area = extensionStorage();
+  if (area) return area.remove(keys);
+  return askExtension("storage-remove", { keys: keys });
+}
+
 function requestGoogleToken(interactive) {
+  if (!hasIdentityMethod("getAuthToken")) {
+    return askExtension("auth-token", { interactive: Boolean(interactive) }).then(
+      (response) => response.token || null
+    );
+  }
   return new Promise((resolve, reject) => {
     chrome.identity.getAuthToken(
       { interactive: Boolean(interactive) },
@@ -46,9 +108,9 @@ function startGoogleSignIn() {
   }
   return requestGoogleToken(true).then(async (token) => {
     if (!token) throw new Error("Google sign-in was cancelled.");
-    await chrome.storage.local.set({ googleSignedOut: false });
+    await storageSet({ googleSignedOut: false });
     const profile = await readGoogleProfile(token);
-    await chrome.storage.local.set({ googleAccount: profile });
+    await storageSet({ googleAccount: profile });
     return profile;
   });
 }
@@ -93,14 +155,11 @@ async function readGoogleProfile(token) {
 }
 
 async function discardLegacyGoogleSession() {
-  await chrome.storage.local.remove("googleSession");
+  await storageRemove("googleSession");
 }
 
 async function getStoredGoogleSession() {
-  const stored = await chrome.storage.local.get([
-    "googleAccount",
-    "googleSignedOut",
-  ]);
+  const stored = await storageGet(["googleAccount", "googleSignedOut"]);
   if (stored.googleSignedOut) return null;
   const account = stored.googleAccount;
   if (!account || !account.sub || !account.email) return null;
@@ -109,12 +168,12 @@ async function getStoredGoogleSession() {
 
 async function restoreGoogleSession() {
   await discardLegacyGoogleSession();
-  const stored = await chrome.storage.local.get("googleSignedOut");
+  const stored = await storageGet("googleSignedOut");
   if (stored.googleSignedOut) return null;
   const token = await getGoogleAccessToken();
   if (!token) return null;
   const profile = await readGoogleProfile(token);
-  await chrome.storage.local.set({ googleAccount: profile });
+  await storageSet({ googleAccount: profile });
   return profile;
 }
 
@@ -126,7 +185,7 @@ function getGoogleAccessToken() {
       ),
     );
   }
-  return chrome.storage.local.get("googleSignedOut").then((stored) => {
+  return storageGet("googleSignedOut").then((stored) => {
     if (stored.googleSignedOut) return null;
     return requestGoogleToken(false).catch((error) => {
       const message = error instanceof Error ? error.message : "";
@@ -143,8 +202,8 @@ async function signOutGoogle() {
   } catch {
     token = null;
   }
-  await chrome.storage.local.set({ googleSignedOut: true });
-  await chrome.storage.local.remove("googleAccount");
+  await storageSet({ googleSignedOut: true });
+  await storageRemove("googleAccount");
   if (!token) return;
   await removeCachedToken(token);
   try {
@@ -159,8 +218,12 @@ async function signOutGoogle() {
 }
 
 function removeCachedToken(token) {
+  if (!token) return Promise.resolve();
+  if (!hasIdentityMethod("removeCachedAuthToken")) {
+    return askExtension("drop-token", { token: token }).then(() => {});
+  }
   return new Promise((resolve) => {
-    chrome.identity.removeCachedAuthToken({ token }, () => resolve());
+    chrome.identity.removeCachedAuthToken({ token: token }, () => resolve());
   });
 }
 

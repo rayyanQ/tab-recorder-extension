@@ -6,9 +6,11 @@
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjIUI6mX/lvWiAtGDUVnTPN+NE/9M/GAos+CM3yWAj1xwYzd0wC6/RvfVmIUIckpdaEjLJeYnT0NneMC9GUBWzv+vOliYZ7DnJsV56DhRT6i7cqtg2jD+140l0jvqK38Ps8ZdzGCpb5rvnT5/WOK6rAWZCn09qCTwu5Uzp4ds8v372hzNyZg0+Hm+yN7rhY/djxtsDHzolsozdM+gSQqlqMUbZq39rM5QT3I95w+EeejOkzqgIkRjkuSnf9FUS9qY6rPbvmRHDHec9MzbDj1Yuk8ghCP6KaGMukseOD9Lg4dr211fEXRzObJtPvGUtCMYoCT1ImDl6zFTM/afLLXyDwIDAQAB",
   "action": {
-    "default_popup": "popup.html",
     "default_title": "Tab Recorder",
     "default_icon": "hello_extensions.png"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   },
   "background": {
     "service_worker": "background.js"
@@ -19,7 +21,10 @@
     "downloads",
     "storage",
     "activeTab",
-    "identity"
+    "tabs",
+    "identity",
+    "sidePanel",
+    "alarms"
   ],
   "host_permissions": [
     "https://oauth2.googleapis.com/*",

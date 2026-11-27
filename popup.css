@@ -11,7 +11,8 @@
 
 body {
   margin: 0;
-  width: 300px;
+  width: 100%;
+  min-width: 280px;
 }
 
 main {
@@ -192,4 +193,85 @@ input:focus-visible,
 button:focus-visible {
   outline: 2px solid #1a73e8;
   outline-offset: 2px;
+}
+
+#queue {
+  margin-top: 16px;
+}
+
+#queue h2 {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #5f6368;
+}
+
+#queue-empty {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #5f6368;
+}
+
+#queue-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#queue-list li {
+  margin: 0 0 8px;
+  padding: 10px;
+  border: 1px solid #e1e3e6;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.queue-name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.queue-detail {
+  margin: 2px 0 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #5f6368;
+}
+
+.queue-detail.is-error {
+  color: #8c1d18;
+}
+
+.queue-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: #e1e3e6;
+  overflow: hidden;
+}
+
+.queue-bar span {
+  display: block;
+  height: 100%;
+  background: #1a73e8;
+}
+
+#queue button {
+  width: auto;
+  height: 28px;
+  margin-top: 8px;
+  margin-right: 8px;
+  padding: 0 12px;
+  border: 1px solid #c4c7c5;
+  border-radius: 999px;
+  background: #fff;
+  color: #1c1b1f;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }

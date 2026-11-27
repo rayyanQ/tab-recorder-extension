@@ -12,12 +12,12 @@ async function ensureDriveFolder(accessToken, accountSub) {
   const folder = found
     ? { id: found.id, name: found.name || DRIVE_FOLDER_NAME, accountSub }
     : await createStoredFolder(accessToken, accountSub);
-  await chrome.storage.local.set({ driveFolder: folder });
+  await storageSet({ driveFolder: folder });
   return folder;
 }
 
 async function readStoredDriveFolder() {
-  const stored = await chrome.storage.local.get("driveFolder");
+  const stored = await storageGet("driveFolder");
   const folder = stored.driveFolder;
   if (!folder || !folder.id || !folder.accountSub) return null;
   return folder;

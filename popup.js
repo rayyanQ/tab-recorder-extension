@@ -65,6 +65,9 @@ function describeError(error) {
   if (/Receiving end does not exist/i.test(message)) {
     return "The recorder failed to start. Try again.";
   }
+  if (/has not been invoked for the current page/i.test(message)) {
+    return "Click the Tab Recorder icon on this tab, then start recording.";
+  }
   return message || "Something went wrong.";
 }
 
@@ -225,7 +228,7 @@ toggleEl.addEventListener("click", async () => {
         throw new Error((response && !response.ok && response.error) || "The recording was empty.");
       }
     } else {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!tab || !tab.id) throw new Error("No active tab to record.");
       const reason = uncapturableReason(tab.url);
       if (reason) throw new Error(reason);

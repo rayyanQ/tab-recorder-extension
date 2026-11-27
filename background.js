@@ -1,4 +1,4 @@
-importScripts("recording-store.js");
+importScripts("recording-store.js", "upload-queue.js");
 
 const OFFSCREEN_URL = "offscreen.html";
 const STATE_KEY = "recordingState";
@@ -67,7 +67,7 @@ async function ensureOffscreen() {
       .createDocument({
         url: OFFSCREEN_URL,
         reasons: ["USER_MEDIA"],
-        justification: "Record tab media while the popup is closed",
+        justification: "Record tab media and continue Drive uploads while the panel is closed",
       })
       .catch((error) => {
         const text = error instanceof Error ? error.message : String(error);
@@ -96,6 +96,43 @@ async function closeOffscreen() {
   return closingOffscreen;
 }
 
+async function releaseOffscreen() {
+  const state = await readState();
+  if (state.recording) return;
+  if (await hasUploadWork().catch(() => false)) {
+    await wakeUploader();
+    return;
+  }
+  await closeOffscreen();
+}
+
+async function wakeUploader() {
+  if (!(await hasUploadWork().catch(() => false))) {
+    const state = await readState();
+    if (!state.recording) await closeOffscreen();
+    return;
+  }
+  await ensureOffscreen();
+  try {
+    await chrome.runtime.sendMessage({ target: "offscreen", type: "pump-uploads" });
+  } catch {
+    // The upload alarm opens the document again.
+  }
+}
+
+async function queueFinishedRecording(recordingId) {
+  if (!recordingId) return;
+  try {
+    const record = await getRecording(recordingId);
+    if (record && record.status === "recording") {
+      await updateRecording(recordingId, { status: "interrupted", updatedAt: Date.now() });
+    }
+    await ensureUploadJob(recordingId);
+  } catch {
+    // Startup recovery queues the recording again.
+  }
+}
+
 async function markIdle(error, notice) {
   const previous = await readState();
   await writeState({
@@ -106,7 +143,7 @@ async function markIdle(error, notice) {
     error: error || null,
     notice: notice || null,
   });
-  await closeOffscreen();
+  await releaseOffscreen();
 }
 
 function delay(ms) {
@@ -152,7 +189,7 @@ async function cancelPrepare() {
     }
   }
   if ((await readState()).recording) return { ok: true };
-  await closeOffscreen();
+  await releaseOffscreen();
   return { ok: true };
 }
 
@@ -179,7 +216,7 @@ async function startRecording(message) {
       audioOnly: Boolean(message.audioOnly),
     });
   } catch (error) {
-    await closeOffscreen();
+    await releaseOffscreen();
     return {
       ok: false,
       error: error instanceof Error ? error.message : "Could not start recording.",
@@ -187,7 +224,7 @@ async function startRecording(message) {
   }
 
   if (!response || !response.ok) {
-    await closeOffscreen();
+    await releaseOffscreen();
     return {
       ok: false,
       error: (response && response.error) || "Could not start recording.",
@@ -222,6 +259,7 @@ async function stopRecording() {
     });
     recordingId = (response && response.recordingId) || (await readState()).recordingId;
     if (recordingId) popupWillSave.add(recordingId);
+    await queueFinishedRecording(recordingId);
     if (!response || !response.ok) {
       await markIdle((response && response.error) || "Could not save the recording.");
       return {
@@ -236,6 +274,7 @@ async function stopRecording() {
     const state = await readState();
     recordingId = recordingId || state.recordingId;
     if (recordingId) popupWillSave.add(recordingId);
+    await queueFinishedRecording(recordingId);
     const message = error instanceof Error ? error.message : "Could not save the recording.";
     await markIdle(message);
     return { ok: false, error: message, recordingId };
@@ -249,14 +288,17 @@ async function onOffscreenEvent(message) {
   if (message.type === "recording-saved") {
     try {
       await downloadRecording(message.recordingId);
+      await queueFinishedRecording(message.recordingId);
       await markIdle(null);
     } catch (error) {
+      await queueFinishedRecording(message.recordingId);
       await markIdle(error instanceof Error ? error.message : "Could not save the recording.");
     }
     return;
   }
   if (message.type === "recording-failed") {
     const recovered = await savePartial(message.recordingId);
+    await queueFinishedRecording(message.recordingId);
     await markIdle(
       recovered ? null : message.error || "Could not save the recording.",
       recovered ? "Saved the partial recording to Downloads." : null
@@ -336,6 +378,7 @@ async function abandonActiveRecording(state, notice) {
   if (state.recordingId) {
     await updateRecording(state.recordingId, { status: "interrupted", updatedAt: Date.now() }).catch(() => {});
     filename = await savePartial(state.recordingId);
+    await queueFinishedRecording(state.recordingId);
   }
   await markIdle(filename ? null : "Recording stopped unexpectedly.", filename ? notice : null);
   return { ok: true, ...(await readState()) };
@@ -356,6 +399,7 @@ async function recoverAbandonedRecordings() {
         await updateRecording(row.id, { status: "interrupted", updatedAt: Date.now() });
       }
       const filename = await savePartial(row.id);
+      await ensureUploadJob(row.id).catch(() => {});
       if (filename) recovered = true;
     }
   } catch {
@@ -366,6 +410,65 @@ async function recoverAbandonedRecordings() {
   if (!state.recording) {
     await writeState({ ...state, notice: "Saved the partial recording to Downloads." });
   }
+}
+
+async function onUploadBridge(message) {
+  switch (message.type) {
+    case "storage-get":
+      return { ok: true, stored: await chrome.storage.local.get(message.keys) };
+    case "storage-set":
+      await chrome.storage.local.set(message.items || {});
+      return { ok: true };
+    case "storage-remove":
+      await chrome.storage.local.remove(message.keys);
+      return { ok: true };
+    case "auth-token":
+      if (!extensionClientConfigured()) {
+        return {
+          ok: false,
+          error: "Add the Chrome extension client id in manifest.json, then reload the extension.",
+        };
+      }
+      return { ok: true, token: await readAuthToken(Boolean(message.interactive)) };
+    case "drop-token":
+      await dropAuthToken(message.token);
+      return { ok: true };
+    default:
+      return { ok: false, error: "Unknown request." };
+  }
+}
+
+function extensionClientConfigured() {
+  const manifest = chrome.runtime.getManifest();
+  const id = manifest.oauth2 && manifest.oauth2.client_id;
+  return (
+    typeof id === "string" &&
+    Boolean(id.trim()) &&
+    id.trim() !== "YOUR_CHROME_EXTENSION_CLIENT_ID.apps.googleusercontent.com"
+  );
+}
+
+function readAuthToken(interactive) {
+  return new Promise((resolve, reject) => {
+    chrome.identity.getAuthToken({ interactive: interactive }, (token) => {
+      const runtimeError = chrome.runtime.lastError;
+      if (runtimeError) {
+        reject(new Error(runtimeError.message || "Google sign-in was cancelled."));
+        return;
+      }
+      resolve(token || null);
+    });
+  });
+}
+
+function dropAuthToken(token) {
+  return new Promise((resolve) => {
+    if (!token) {
+      resolve();
+      return;
+    }
+    chrome.identity.removeCachedAuthToken({ token: token }, () => resolve());
+  });
 }
 
 async function onPopupMessage(message) {
@@ -384,6 +487,10 @@ async function onPopupMessage(message) {
     case "save-recording":
       popupWillSave.delete(message.recordingId);
       return { ok: true, filename: await downloadRecording(message.recordingId) };
+    case "wake-uploads":
+      await queueFinishedRecording(message.recordingId);
+      await wakeUploader();
+      return { ok: true };
     default:
       return { ok: false, error: "Unknown request." };
   }
@@ -391,6 +498,32 @@ async function onPopupMessage(message) {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || message.target === "offscreen") return false;
+  if (message.source === "upload-bridge") {
+    onUploadBridge(message)
+      .then((result) => {
+        try {
+          sendResponse(result);
+        } catch {
+          // The offscreen document closed before the response was delivered.
+        }
+      })
+      .catch((error) => {
+        try {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : "Could not reach the extension.",
+          });
+        } catch {
+          // The offscreen document closed before the response was delivered.
+        }
+      });
+    return true;
+  }
+  if (message.source === "upload") {
+    if (message.type === "idle") releaseOffscreen().catch(() => {});
+    sendResponse({ ok: true });
+    return false;
+  }
   if (message.source === "saver") {
     deliverSaverResult(message);
     sendResponse({ ok: true });
@@ -439,7 +572,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 restoreBadge();
-recoverAbandonedRecordings();
+recoverAbandonedRecordings()
+  .catch(() => {})
+  .finally(() => {
+    wakeUploader().catch(() => {});
+  });
+
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
+chrome.action.onClicked.addListener((tab) => {
+  if (!tab || tab.windowId == null) return;
+  chrome.sidePanel.open({ windowId: tab.windowId });
+});
+chrome.alarms.create("upload-watch", { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "upload-watch") wakeUploader().catch(() => {});
+});
 
 async function restoreBadge() {
   try {

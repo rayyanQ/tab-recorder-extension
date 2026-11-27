@@ -24,6 +24,9 @@ async function handleMessage(message) {
       return { ok: true, ...(await stopRecording()) };
     case "get-status":
       return { ok: true, recording: session !== null };
+    case "pump-uploads":
+      pumpUploads();
+      return { ok: true };
     default:
       return { ok: false, error: "Unknown request." };
   }

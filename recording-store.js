@@ -1,6 +1,7 @@
 const DB_NAME = "tab-recorder";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE = "recordings";
+const JOBS = "jobs";
 const DIRECTORY = "recordings";
 
 let dbPromise = null;
@@ -14,8 +15,19 @@ function openDb() {
       if (!db.objectStoreNames.contains(STORE)) {
         db.createObjectStore(STORE, { keyPath: "id" });
       }
+      if (!db.objectStoreNames.contains(JOBS)) {
+        const jobs = db.createObjectStore(JOBS, { keyPath: "id" });
+        jobs.createIndex("recordingId", "recordingId", { unique: true });
+      }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
     request.onerror = () => {
       dbPromise = null;
       reject(request.error || new Error("Could not open recording storage."));
