@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Upload simulation</title>
+    <style>
+      body {
+        margin: 24px;
+        font: 14px/1.4 system-ui, sans-serif;
+        color: #1c1b1f;
+      }
+      label {
+        display: block;
+        margin-bottom: 12px;
+      }
+      input {
+        width: 6em;
+        margin-left: 8px;
+      }
+      button {
+        height: 32px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 999px;
+        background: #1a73e8;
+        color: #fff;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      #status {
+        margin-top: 16px;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Upload simulation</h1>
+    <p>Writes a local file in 1 MiB pieces and queues one Drive upload. Open the side panel to watch it.</p>
+    <label>
+      Size (MiB)
+      <input id="size" type="number" min="1" max="512" value="64" />
+    </label>
+    <button id="start" type="button">Create upload</button>
+    <p id="status" role="status"></p>
+    <script src="recording-store.js"></script>
+    <script src="upload-queue.js"></script>
+    <script src="simulate.js"></script>
+  </body>
+</html>
