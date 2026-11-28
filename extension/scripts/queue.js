@@ -40,13 +40,15 @@ function serverLine(job) {
   const remote = serverStatus(job);
   const status = remote && remote.status;
   if (status === "failed") {
+    if (/Could not send the email/.test(remote.error || "")) return "Email failed";
     if (remote.docId || /Google Doc/.test(remote.error || "")) return "Document failed";
     return "Transcription failed";
   }
   if (status === "creating_doc") return "Creating document";
-  if (status === "notifying") return "Document ready";
+  if (status === "notifying") return "Sending email";
   if (status === "transcribing") return "Transcribing";
   if (status === "transcribed") return "Transcribed";
+  if (status === "completed" && remote.docId) return "Email sent";
   if (status === "completed") return "Completed";
   if (status === "queued_transcription") return "Queued";
   if (job.needsInteractiveAuth && job.serverError) return job.serverError;
@@ -158,7 +160,7 @@ function renderJob(job) {
   if (!server.textContent) server.hidden = true;
   const remote = serverStatus(job);
   let link = null;
-  if (remote && remote.status === "notifying" && remote.docId) {
+  if (remote && remote.docId && (remote.status === "notifying" || remote.status === "completed")) {
     link = document.createElement("a");
     link.className = "queue-doc";
     link.href = "https://docs.google.com/document/d/" + encodeURIComponent(remote.docId) + "/edit";

@@ -73,6 +73,13 @@ app.post("/jobs/:recordingId/document", async (req, res, next) => {
       res.status(404).json({ error: "No job for that recording." });
       return;
     }
+    if (job.status === "notifying") {
+      try {
+        await enqueueOnce(queue, job.recordingId);
+      } catch (error) {
+        console.error(error && error.message ? error.message : "The email could not be queued.");
+      }
+    }
     res.json(publicJob(job));
   } catch (error) {
     next(error);

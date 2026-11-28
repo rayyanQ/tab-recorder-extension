@@ -49,6 +49,8 @@ services:
       DATABASE_URL: postgres://tab:tab@postgres:5432/tab_recorder
       REDIS_URL: redis://redis:6379
       ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
       GOOGLE_APPLICATION_CREDENTIALS: /secrets/service-account.json
     volumes:
       - ./secrets:/secrets:ro

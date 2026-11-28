@@ -4,6 +4,7 @@ const { waitForDatabase } = require("./db");
 const { migrate, listStuckRecordingIds } = require("./jobs");
 const { transcribeRecording } = require("./transcribe");
 const { createDocument } = require("./google-doc");
+const { sendCompletionEmail } = require("./mail");
 const { QUEUE_NAME, ACTIVE_STATES, createConnection, createQueue, checkRedis, enqueueOnce } = require("./queue-client");
 
 loadEnv();
@@ -38,6 +39,7 @@ async function start() {
     async (job) => {
       await transcribeRecording(job.data.recordingId);
       await createDocument(job.data.recordingId);
+      await sendCompletionEmail(job.data.recordingId);
     },
     { connection, concurrency: 1 }
   );

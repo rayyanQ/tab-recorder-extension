@@ -5,3 +5,4 @@ npm-debug.log
 check-jobs.js
 check-transcribe.js
 check-doc.js
+check-mail.js

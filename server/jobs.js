@@ -24,6 +24,7 @@ function mapJob(row) {
     segments: Array.isArray(row.segments) ? row.segments : [],
     error: row.error || null,
     docId: row.doc_id || null,
+    notifiedAt: row.notified_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -62,6 +63,7 @@ async function migrate() {
   await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS segments jsonb NOT NULL DEFAULT '[]'`);
   await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error text`);
   await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS doc_id text`);
+  await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS notified_at timestamptz`);
 }
 
 async function findByRecordingId(recordingId) {
@@ -97,7 +99,7 @@ async function listStuckRecordingIds(minAgeMs) {
   const seconds = Math.max(0, Math.floor(minAgeMs / 1000));
   const result = await getPool().query(
     `SELECT recording_id FROM jobs
-     WHERE status IN ('queued_transcription', 'transcribing', 'transcribed', 'creating_doc')
+     WHERE status IN ('queued_transcription', 'transcribing', 'transcribed', 'creating_doc', 'notifying')
        AND updated_at < now() - ($1 * interval '1 second')`,
     [seconds]
   );
@@ -206,6 +208,39 @@ async function markDocumentFailed(recordingId, message) {
   return mapJob(result.rows[0]);
 }
 
+async function saveNotifiedAt(recordingId) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET notified_at = now(), updated_at = now()
+     WHERE recording_id = $1 AND status = 'notifying' AND notified_at IS NULL AND doc_id IS NOT NULL
+     RETURNING *`,
+    [recordingId]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function markEmailSent(recordingId) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET status = 'completed', error = NULL, updated_at = now()
+     WHERE recording_id = $1 AND status = 'notifying' AND notified_at IS NOT NULL
+     RETURNING *`,
+    [recordingId]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function markEmailFailed(recordingId, message) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET status = 'failed', error = $2, updated_at = now()
+     WHERE recording_id = $1 AND status = 'notifying'
+     RETURNING *`,
+    [recordingId, message]
+  );
+  return mapJob(result.rows[0]);
+}
+
 async function completeQueuedJob(recordingId) {
   const result = await getPool().query(
     `UPDATE jobs
@@ -233,5 +268,8 @@ module.exports = {
   saveDocId,
   markDocumentReady,
   markDocumentFailed,
+  saveNotifiedAt,
+  markEmailSent,
+  markEmailFailed,
   completeQueuedJob,
 };
