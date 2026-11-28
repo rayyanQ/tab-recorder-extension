@@ -19,6 +19,10 @@ function mapJob(row) {
     mimeType: row.mime_type,
     bytes: Number(row.bytes),
     status: row.status,
+    transcript: row.transcript == null ? null : String(row.transcript),
+    assemblyaiId: row.assemblyai_id || null,
+    segments: Array.isArray(row.segments) ? row.segments : [],
+    error: row.error || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -49,6 +53,10 @@ async function migrate() {
       updated_at timestamptz NOT NULL DEFAULT now()
     )
   `);
+  await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS transcript text`);
+  await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS assemblyai_id text`);
+  await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS segments jsonb NOT NULL DEFAULT '[]'`);
+  await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error text`);
 }
 
 async function findByRecordingId(recordingId) {
@@ -84,11 +92,66 @@ async function listStuckRecordingIds(minAgeMs) {
   const seconds = Math.max(0, Math.floor(minAgeMs / 1000));
   const result = await getPool().query(
     `SELECT recording_id FROM jobs
-     WHERE status = 'queued_transcription'
+     WHERE status IN ('queued_transcription', 'transcribing')
        AND updated_at < now() - ($1 * interval '1 second')`,
     [seconds]
   );
   return result.rows.map((row) => row.recording_id);
+}
+
+async function claimForTranscription(recordingId) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET status = 'transcribing', updated_at = now()
+     WHERE recording_id = $1 AND status = 'queued_transcription'
+     RETURNING *`,
+    [recordingId]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function saveAssemblyAiId(recordingId, assemblyaiId) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET assemblyai_id = $2, updated_at = now()
+     WHERE recording_id = $1 AND assemblyai_id IS NULL AND status = 'transcribing'
+     RETURNING *`,
+    [recordingId, assemblyaiId]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function saveSegments(recordingId, segments) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET segments = $2::jsonb, updated_at = now()
+     WHERE recording_id = $1 AND status = 'transcribing'
+     RETURNING *`,
+    [recordingId, JSON.stringify(segments)]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function saveTranscript(recordingId, transcript) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET transcript = $2, status = 'transcribed', error = NULL, updated_at = now()
+     WHERE recording_id = $1 AND status = 'transcribing'
+     RETURNING *`,
+    [recordingId, transcript]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function markTranscriptionFailed(recordingId, message) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET status = 'failed', error = $2, updated_at = now()
+     WHERE recording_id = $1 AND status IN ('queued_transcription', 'transcribing')
+     RETURNING *`,
+    [recordingId, message]
+  );
+  return mapJob(result.rows[0]);
 }
 
 async function completeQueuedJob(recordingId) {
@@ -109,5 +172,10 @@ module.exports = {
   findByRecordingId,
   insertOrReturn,
   listStuckRecordingIds,
+  claimForTranscription,
+  saveAssemblyAiId,
+  saveSegments,
+  saveTranscript,
+  markTranscriptionFailed,
   completeQueuedJob,
 };

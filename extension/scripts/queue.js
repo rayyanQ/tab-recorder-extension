@@ -33,6 +33,9 @@ function serverLine(job) {
   if (!serverKnown) return "";
   if (!serverOnline) return "Server offline";
   const remote = serverJobs[job.recordingId];
+  if (remote === "failed") return "Transcription failed";
+  if (remote === "transcribing") return "Transcribing";
+  if (remote === "transcribed") return "Transcribed";
   if (remote === "completed") return "Completed";
   if (remote === "queued_transcription") return "Queued";
   if (job.needsInteractiveAuth && job.serverError) return job.serverError;
