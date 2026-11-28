@@ -1,4 +1,9 @@
-var GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
+var GOOGLE_USERINFO_URLS = [
+  "https://www.googleapis.com/oauth2/v3/userinfo",
+  "https://www.googleapis.com/oauth2/v2/userinfo",
+];
+var GOOGLE_DRIVE_ABOUT_URL =
+  "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName,permissionId)";
 var GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 var GOOGLE_CLIENT_PLACEHOLDER =
   "YOUR_CHROME_EXTENSION_CLIENT_ID.apps.googleusercontent.com";
@@ -75,10 +80,16 @@ function storageRemove(keys) {
   return askExtension("storage-remove", { keys: keys });
 }
 
+function authTokenValue(result) {
+  if (typeof result === "string") return result || null;
+  if (result && typeof result.token === "string") return result.token || null;
+  return null;
+}
+
 function requestGoogleToken(interactive) {
   if (!hasIdentityMethod("getAuthToken")) {
     return askExtension("auth-token", { interactive: Boolean(interactive) }).then(
-      (response) => response.token || null
+      (response) => authTokenValue(response && response.token)
     );
   }
   return new Promise((resolve, reject) => {
@@ -94,7 +105,7 @@ function requestGoogleToken(interactive) {
           );
           return;
         }
-        resolve(token || null);
+        resolve(authTokenValue(token));
       },
     );
   });
@@ -106,10 +117,9 @@ function startGoogleSignIn() {
       "Add the Chrome extension client id in manifest.json, then reload the extension.",
     );
   }
-  return requestGoogleToken(true).then(async (token) => {
-    if (!token) throw new Error("Google sign-in was cancelled.");
-    await storageSet({ googleSignedOut: false });
-    const profile = await readGoogleProfile(token);
+  return storageSet({ googleSignedOut: false }).then(async () => {
+    const profile = await loadGoogleAccount(true);
+    if (!profile) throw new Error("Google sign-in was cancelled.");
     await storageSet({ googleAccount: profile });
     return profile;
   });
@@ -128,30 +138,90 @@ function isSignedOutError(message) {
   );
 }
 
-async function readGoogleProfile(token) {
+async function loadGoogleAccount(interactive) {
+  const token = await requestGoogleToken(Boolean(interactive));
+  if (!token) {
+    if (interactive) throw new Error("Google sign-in was cancelled.");
+    return null;
+  }
+  try {
+    return await readGoogleProfile(token);
+  } catch (error) {
+    if (!error || !error.authExpired) throw error;
+  }
+  const fresh = await requestGoogleToken(Boolean(interactive));
+  if (!fresh) {
+    if (interactive) throw new Error("Google sign-in expired. Sign in again.");
+    return null;
+  }
+  return readGoogleProfile(fresh);
+}
+
+async function fetchGoogleJson(url, token) {
   let response;
   try {
-    response = await fetch(GOOGLE_USERINFO_URL, {
+    response = await fetch(url, {
       headers: { Authorization: "Bearer " + token },
     });
   } catch {
     throw new Error("Could not reach Google.");
   }
-  const profile = await readJson(response);
-  if (response.status === 401) {
+  return { response: response, body: await readJson(response) };
+}
+
+function profileFromUserInfo(profile) {
+  const sub = profile && (profile.sub || profile.id);
+  if (!profile || !sub || !profile.email) return null;
+  return { sub: sub, email: profile.email, name: profile.name || "" };
+}
+
+function profileFromDriveAbout(body) {
+  const user = body && body.user;
+  if (!user || !user.permissionId || !user.emailAddress) return null;
+  return {
+    sub: user.permissionId,
+    email: user.emailAddress,
+    name: user.displayName || "",
+  };
+}
+
+function googleRejected(status) {
+  return status === 401 || status === 403;
+}
+
+async function readGoogleProfile(token) {
+  let lastUserinfo = null;
+  for (const url of GOOGLE_USERINFO_URLS) {
+    const userinfo = await fetchGoogleJson(url, token);
+    lastUserinfo = userinfo;
+    const fromUser = profileFromUserInfo(userinfo.body);
+    if (userinfo.response.ok && fromUser) return fromUser;
+    if (!googleRejected(userinfo.response.status) && !userinfo.response.ok) break;
+  }
+
+  // Chrome often caches a Drive token that the userinfo endpoint rejects.
+  // Drive about still identifies the account, so keep that token.
+  const about = await fetchGoogleJson(GOOGLE_DRIVE_ABOUT_URL, token);
+  const fromDrive = profileFromDriveAbout(about.body);
+  if (about.response.ok && fromDrive) return fromDrive;
+  if (about.response.status === 401) {
     await removeCachedToken(token);
-    throw new Error("Google sign-in expired. Sign in again.");
+    const expired = new Error("Google sign-in expired. Sign in again.");
+    expired.authExpired = true;
+    throw expired;
   }
-  if (!response.ok) {
-    throw new Error(
-      profile.error_description ||
-        profile.error ||
-        "Could not read the Google account.",
-    );
-  }
-  if (!profile.sub || !profile.email)
-    throw new Error("Google did not share an email address.");
-  return { sub: profile.sub, email: profile.email, name: profile.name || "" };
+  const aboutError = about.body && about.body.error;
+  const userinfoError = lastUserinfo && lastUserinfo.body;
+  throw new Error(
+    (aboutError && aboutError.message) ||
+      (userinfoError && (userinfoError.error_description || userinfoError.error)) ||
+      "Could not read the Google account.",
+  );
+}
+
+async function refreshGoogleAccessToken(rejectedToken) {
+  await removeCachedToken(rejectedToken);
+  return getGoogleAccessToken();
 }
 
 async function discardLegacyGoogleSession() {
@@ -170,9 +240,8 @@ async function restoreGoogleSession() {
   await discardLegacyGoogleSession();
   const stored = await storageGet("googleSignedOut");
   if (stored.googleSignedOut) return null;
-  const token = await getGoogleAccessToken();
-  if (!token) return null;
-  const profile = await readGoogleProfile(token);
+  const profile = await loadGoogleAccount(false);
+  if (!profile) return null;
   await storageSet({ googleAccount: profile });
   return profile;
 }

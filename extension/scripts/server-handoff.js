@@ -60,14 +60,24 @@ function requestIdentityCode(interactive) {
 async function shareWithServiceAccount(driveFileId) {
   const email = serviceAccountEmail();
   if (!email) return;
-  const token = await getGoogleAccessToken();
+  let token = await getGoogleAccessToken();
   if (!token) throw new Error("Sign in to send recordings to the server.");
-  const listed = await fetch(
+  let listed = await fetch(
     "https://www.googleapis.com/drive/v3/files/" +
       encodeURIComponent(driveFileId) +
       "/permissions?fields=permissions(emailAddress,role)",
     { headers: { Authorization: "Bearer " + token } }
   );
+  if (listed.status === 401) {
+    token = await refreshGoogleAccessToken(token);
+    if (!token) throw new Error("Sign in to send recordings to the server.");
+    listed = await fetch(
+      "https://www.googleapis.com/drive/v3/files/" +
+        encodeURIComponent(driveFileId) +
+        "/permissions?fields=permissions(emailAddress,role)",
+      { headers: { Authorization: "Bearer " + token } }
+    );
+  }
   if (listed.status === 401) {
     await removeCachedToken(token);
     throw new Error("Sign in to send recordings to the server.");
@@ -93,8 +103,27 @@ async function shareWithServiceAccount(driveFileId) {
     }
   );
   if (created.status === 401) {
-    await removeCachedToken(token);
-    throw new Error("Sign in to send recordings to the server.");
+    token = await refreshGoogleAccessToken(token);
+    if (!token) throw new Error("Sign in to send recordings to the server.");
+    const retried = await fetch(
+      "https://www.googleapis.com/drive/v3/files/" +
+        encodeURIComponent(driveFileId) +
+        "/permissions?sendNotificationEmail=false",
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ role: "reader", type: "user", emailAddress: email }),
+      }
+    );
+    if (retried.status === 401) {
+      await removeCachedToken(token);
+      throw new Error("Sign in to send recordings to the server.");
+    }
+    if (!retried.ok) throw new Error("Could not share the Drive file.");
+    return;
   }
   if (!created.ok) throw new Error("Could not share the Drive file.");
 }

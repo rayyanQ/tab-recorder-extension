@@ -462,7 +462,7 @@ function readAuthToken(interactive) {
         reject(new Error(runtimeError.message || "Google sign-in was cancelled."));
         return;
       }
-      resolve(token || null);
+      resolve(authTokenValue(token));
     });
   });
 }

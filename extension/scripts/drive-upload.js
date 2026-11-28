@@ -280,7 +280,7 @@ async function putUploadSlice(job, token, slice, start, end, total) {
   throw await uploadStatusError(response);
 }
 
-async function driveRequest(url, token, options) {
+async function driveRequest(url, token, options, refreshed) {
   const init = options || {};
   const headers = new Headers(init.headers || {});
   headers.set("Authorization", "Bearer " + token);
@@ -291,8 +291,13 @@ async function driveRequest(url, token, options) {
     throw uploadFailure("Could not reach Google Drive.", "retry");
   }
   if (response.status === 401) {
-    await removeCachedToken(token);
-    throw uploadFailure("Google sign-in expired. Retry the upload.", "auth");
+    if (refreshed) {
+      await removeCachedToken(token);
+      throw uploadFailure("Google sign-in expired. Retry the upload.", "auth");
+    }
+    const fresh = await refreshGoogleAccessToken(token);
+    if (!fresh) throw uploadFailure("Google sign-in expired. Retry the upload.", "auth");
+    return driveRequest(url, fresh, options, true);
   }
   if (response.status === 404 && init.method === "PUT") {
     throw uploadFailure("The upload session expired.", "session");
