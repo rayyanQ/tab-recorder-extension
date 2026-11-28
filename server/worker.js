@@ -3,6 +3,7 @@ const { loadEnv } = require("./env");
 const { waitForDatabase } = require("./db");
 const { migrate, listStuckRecordingIds } = require("./jobs");
 const { transcribeRecording } = require("./transcribe");
+const { createDocument } = require("./google-doc");
 const { QUEUE_NAME, ACTIVE_STATES, createConnection, createQueue, checkRedis, enqueueOnce } = require("./queue-client");
 
 loadEnv();
@@ -36,11 +37,12 @@ async function start() {
     QUEUE_NAME,
     async (job) => {
       await transcribeRecording(job.data.recordingId);
+      await createDocument(job.data.recordingId);
     },
     { connection, concurrency: 1 }
   );
   worker.on("failed", (job, error) => {
-    console.error(job && job.id, error && error.message ? error.message : "Transcription failed.");
+    console.error(job && job.id, error && error.message ? error.message : "The job failed.");
   });
   const sweep = () => {
     sweepStuckJobs(queue, STUCK_AFTER_MS).catch((error) => {

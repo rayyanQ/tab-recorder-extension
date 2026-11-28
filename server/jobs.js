@@ -23,6 +23,7 @@ function mapJob(row) {
     assemblyaiId: row.assemblyai_id || null,
     segments: Array.isArray(row.segments) ? row.segments : [],
     error: row.error || null,
+    docId: row.doc_id || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -30,11 +31,14 @@ function mapJob(row) {
 
 function publicJob(job) {
   if (!job) return null;
-  return {
+  const visible = {
     recordingId: job.recordingId,
     status: job.status,
     driveFileId: job.driveFileId,
   };
+  if (job.docId) visible.docId = job.docId;
+  if (job.status === "failed" && job.error) visible.error = job.error;
+  return visible;
 }
 
 async function migrate() {
@@ -57,6 +61,7 @@ async function migrate() {
   await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS assemblyai_id text`);
   await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS segments jsonb NOT NULL DEFAULT '[]'`);
   await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error text`);
+  await getPool().query(`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS doc_id text`);
 }
 
 async function findByRecordingId(recordingId) {
@@ -92,7 +97,7 @@ async function listStuckRecordingIds(minAgeMs) {
   const seconds = Math.max(0, Math.floor(minAgeMs / 1000));
   const result = await getPool().query(
     `SELECT recording_id FROM jobs
-     WHERE status IN ('queued_transcription', 'transcribing')
+     WHERE status IN ('queued_transcription', 'transcribing', 'transcribed', 'creating_doc')
        AND updated_at < now() - ($1 * interval '1 second')`,
     [seconds]
   );
@@ -154,6 +159,53 @@ async function markTranscriptionFailed(recordingId, message) {
   return mapJob(result.rows[0]);
 }
 
+async function claimForDocument(recordingId, reopenFailed) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET status = 'creating_doc', updated_at = now()
+     WHERE recording_id = $1 AND transcript IS NOT NULL AND (
+       status = 'transcribed'
+       OR ($2::boolean AND status = 'failed' AND error ILIKE '%Google Doc%')
+     )
+     RETURNING *`,
+    [recordingId, Boolean(reopenFailed)]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function saveDocId(recordingId, docId) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET doc_id = $2, updated_at = now()
+     WHERE recording_id = $1 AND doc_id IS NULL AND status = 'creating_doc'
+     RETURNING *`,
+    [recordingId, docId]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function markDocumentReady(recordingId) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET status = 'notifying', error = NULL, updated_at = now()
+     WHERE recording_id = $1 AND status = 'creating_doc' AND doc_id IS NOT NULL
+     RETURNING *`,
+    [recordingId]
+  );
+  return mapJob(result.rows[0]);
+}
+
+async function markDocumentFailed(recordingId, message) {
+  const result = await getPool().query(
+    `UPDATE jobs
+     SET status = 'failed', error = $2, updated_at = now()
+     WHERE recording_id = $1 AND status IN ('transcribed', 'creating_doc')
+     RETURNING *`,
+    [recordingId, message]
+  );
+  return mapJob(result.rows[0]);
+}
+
 async function completeQueuedJob(recordingId) {
   const result = await getPool().query(
     `UPDATE jobs
@@ -177,5 +229,9 @@ module.exports = {
   saveSegments,
   saveTranscript,
   markTranscriptionFailed,
+  claimForDocument,
+  saveDocId,
+  markDocumentReady,
+  markDocumentFailed,
   completeQueuedJob,
 };

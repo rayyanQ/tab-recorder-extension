@@ -244,6 +244,14 @@ button:focus-visible {
   color: #5f6368;
 }
 
+.queue-doc {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1a73e8;
+}
+
 .queue-detail.is-error {
   color: #8c1d18;
 }

@@ -3,6 +3,7 @@ const { loadEnv } = require("./env");
 const { checkDatabase, waitForDatabase } = require("./db");
 const { AccountConflict, publicJob, migrate, findByRecordingId, insertOrReturn } = require("./jobs");
 const { identityFromCode } = require("./google");
+const { createDocument } = require("./google-doc");
 const { createConnection, createQueue, checkRedis, enqueueOnce } = require("./queue-client");
 
 loadEnv();
@@ -47,6 +48,26 @@ app.get("/jobs/:recordingId", async (req, res, next) => {
       res.status(400).json({ error: "A recording id is required." });
       return;
     }
+    const job = await findByRecordingId(recordingId);
+    if (!job) {
+      res.status(404).json({ error: "No job for that recording." });
+      return;
+    }
+    res.json(publicJob(job));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/jobs/:recordingId/document", async (req, res, next) => {
+  try {
+    const recordingId = text(req.params.recordingId, 200);
+    const accessToken = text((req.body || {}).accessToken, 4096);
+    if (!recordingId || !accessToken) {
+      res.status(400).json({ error: "A recording id and Google sign-in are required." });
+      return;
+    }
+    await createDocument(recordingId, accessToken);
     const job = await findByRecordingId(recordingId);
     if (!job) {
       res.status(404).json({ error: "No job for that recording." });

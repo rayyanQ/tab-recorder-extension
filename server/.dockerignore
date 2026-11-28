@@ -4,3 +4,4 @@ secrets
 npm-debug.log
 check-jobs.js
 check-transcribe.js
+check-doc.js

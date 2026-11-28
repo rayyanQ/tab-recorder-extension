@@ -5,7 +5,16 @@ const media = require("./drive-media");
 const assembly = require("./assemblyai");
 
 function transcriptionStep(job) {
-  if (!job || job.status === "completed" || job.status === "failed" || job.status === "transcribed") return "skip";
+  if (
+    !job ||
+    job.status === "completed" ||
+    job.status === "failed" ||
+    job.status === "transcribed" ||
+    job.status === "creating_doc" ||
+    job.status === "notifying"
+  ) {
+    return "skip";
+  }
   const segments = Array.isArray(job.segments) ? job.segments : [];
   if (segments.length && segments.every((segment) => segment.text != null)) return "join";
   if (segments.length) return "segments";

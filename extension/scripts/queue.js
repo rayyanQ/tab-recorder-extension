@@ -29,15 +29,26 @@ function jobProgress(job) {
   return Math.max(0, Math.min(100, Math.round((job.bytesUploaded / job.bytesTotal) * 100)));
 }
 
+function serverStatus(job) {
+  const remote = serverJobs[job.recordingId];
+  return remote && typeof remote === "object" ? remote : null;
+}
+
 function serverLine(job) {
   if (!serverKnown) return "";
   if (!serverOnline) return "Server offline";
-  const remote = serverJobs[job.recordingId];
-  if (remote === "failed") return "Transcription failed";
-  if (remote === "transcribing") return "Transcribing";
-  if (remote === "transcribed") return "Transcribed";
-  if (remote === "completed") return "Completed";
-  if (remote === "queued_transcription") return "Queued";
+  const remote = serverStatus(job);
+  const status = remote && remote.status;
+  if (status === "failed") {
+    if (remote.docId || /Google Doc/.test(remote.error || "")) return "Document failed";
+    return "Transcription failed";
+  }
+  if (status === "creating_doc") return "Creating document";
+  if (status === "notifying") return "Document ready";
+  if (status === "transcribing") return "Transcribing";
+  if (status === "transcribed") return "Transcribed";
+  if (status === "completed") return "Completed";
+  if (status === "queued_transcription") return "Queued";
   if (job.needsInteractiveAuth && job.serverError) return job.serverError;
   return "";
 }
@@ -75,12 +86,61 @@ async function refreshServer() {
       const response = await fetch(API_ORIGIN + "/jobs/" + encodeURIComponent(job.recordingId));
       if (!response.ok) continue;
       const body = await response.json();
-      if (body && body.status) next[job.recordingId] = body.status;
+      if (body && body.status) {
+        next[job.recordingId] = {
+          status: body.status,
+          docId: body.docId || "",
+          error: body.error || "",
+        };
+      }
     } catch {
       serverOnline = false;
     }
   }
   serverJobs = next;
+  for (const recordingId of Object.keys(next)) {
+    if (needsUserDocument(next[recordingId])) scheduleUserDocument(recordingId);
+  }
+}
+
+const documentAttempts = Object.create(null);
+let documentSignIn = false;
+
+function needsUserDocument(remote) {
+  if (!remote) return false;
+  if (remote.status === "transcribed" || remote.status === "creating_doc") return true;
+  return remote.status === "failed" && /Google Doc/.test(remote.error || "");
+}
+
+function scheduleUserDocument(recordingId) {
+  if (documentAttempts[recordingId]) return;
+  documentAttempts[recordingId] = true;
+  supplyDocument(recordingId).finally(() => {
+    documentAttempts[recordingId] = false;
+  });
+}
+
+async function supplyDocument(recordingId) {
+  let token = null;
+  try {
+    token = await requestGoogleToken(false);
+  } catch {
+    token = null;
+  }
+  if (!token && !documentSignIn) {
+    documentSignIn = true;
+    try {
+      token = await requestGoogleToken(true);
+    } catch {
+      token = null;
+    }
+  }
+  if (!token) return;
+  await fetch(API_ORIGIN + "/jobs/" + encodeURIComponent(recordingId) + "/document", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accessToken: token }),
+  });
 }
 
 function renderJob(job) {
@@ -96,12 +156,24 @@ function renderJob(job) {
   server.className = "queue-server";
   server.textContent = serverLine(job);
   if (!server.textContent) server.hidden = true;
+  const remote = serverStatus(job);
+  let link = null;
+  if (remote && remote.status === "notifying" && remote.docId) {
+    link = document.createElement("a");
+    link.className = "queue-doc";
+    link.href = "https://docs.google.com/document/d/" + encodeURIComponent(remote.docId) + "/edit";
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "Open document";
+  }
   const bar = document.createElement("div");
   bar.className = "queue-bar";
   const fill = document.createElement("span");
   fill.style.width = jobProgress(job) + "%";
   bar.appendChild(fill);
-  item.append(name, detail, server, bar);
+  item.append(name, detail, server);
+  if (link) item.appendChild(link);
+  item.appendChild(bar);
   if (job.status === "uploaded" && job.needsInteractiveAuth) {
     const queue = document.createElement("button");
     queue.type = "button";
