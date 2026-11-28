@@ -135,7 +135,7 @@ async function startRecording(options) {
     });
     activeRecordingId = recordingId;
 
-    worker = new Worker(chrome.runtime.getURL("recording-writer.js"));
+    worker = new Worker(chrome.runtime.getURL("scripts/recording-writer.js"));
     await callWorker(worker, { type: "open", recordingId });
 
     const recorder = new MediaRecorder(recordStream, { mimeType });

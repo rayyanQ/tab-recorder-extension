@@ -92,7 +92,7 @@ async function ensureUploadJob(recordingId) {
 
 async function dismissUploadJob(id) {
   const job = await getJob(id);
-  if (!job || job.status === "uploaded") return job;
+  if (!job || job.status === "uploaded" || job.status === "queued_transcription") return job;
   return updateJob(id, {
     status: "dismissed",
     error: null,
@@ -103,7 +103,7 @@ async function dismissUploadJob(id) {
 
 async function retryUploadJob(id) {
   const job = await getJob(id);
-  if (!job || job.status === "uploaded") return job;
+  if (!job || job.status === "uploaded" || job.status === "queued_transcription") return job;
   return updateJob(id, {
     status: "pending_upload",
     error: null,

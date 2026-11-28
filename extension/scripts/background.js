@@ -1,6 +1,12 @@
-importScripts("recording-store.js", "upload-queue.js");
+importScripts(
+  "recording-store.js",
+  "upload-queue.js",
+  "google-auth.js",
+  "api-config.js",
+  "server-handoff.js"
+);
 
-const OFFSCREEN_URL = "offscreen.html";
+const OFFSCREEN_URL = "pages/offscreen.html";
 const STATE_KEY = "recordingState";
 
 const EMPTY_STATE = {
@@ -325,7 +331,7 @@ async function downloadRecordingOnce(recordingId) {
   const result = waitForSaver(recordingId);
   try {
     await chrome.tabs.create({
-      url: `${chrome.runtime.getURL("saver.html")}?id=${encodeURIComponent(recordingId)}`,
+      url: `${chrome.runtime.getURL("pages/saver.html")}?id=${encodeURIComponent(recordingId)}`,
       active: false,
     });
   } catch (error) {
@@ -497,6 +503,27 @@ async function onPopupMessage(message) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message && message.type === "queue-server") {
+    handoffUploadedJob(message.jobId, { code: message.code, redirectUri: message.redirectUri })
+      .then((result) => {
+        try {
+          sendResponse(result);
+        } catch {
+          // The side panel closed before the response was delivered.
+        }
+      })
+      .catch((error) => {
+        try {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : "Could not queue the recording.",
+          });
+        } catch {
+          // The side panel closed before the response was delivered.
+        }
+      });
+    return true;
+  }
   if (!message || message.target === "offscreen") return false;
   if (message.source === "upload-bridge") {
     onUploadBridge(message)
@@ -521,6 +548,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message.source === "upload") {
     if (message.type === "idle") releaseOffscreen().catch(() => {});
+    if (message.type === "progress" && message.job && message.job.status === "uploaded") {
+      handoffUploadedJob(message.job.id).catch(() => {});
+    }
     sendResponse({ ok: true });
     return false;
   }
@@ -576,6 +606,7 @@ recoverAbandonedRecordings()
   .catch(() => {})
   .finally(() => {
     wakeUploader().catch(() => {});
+    resumeServerHandoff().catch(() => {});
   });
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
@@ -585,7 +616,9 @@ chrome.action.onClicked.addListener((tab) => {
 });
 chrome.alarms.create("upload-watch", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "upload-watch") wakeUploader().catch(() => {});
+  if (alarm.name !== "upload-watch") return;
+  wakeUploader().catch(() => {});
+  resumeServerHandoff().catch(() => {});
 });
 
 async function restoreBadge() {

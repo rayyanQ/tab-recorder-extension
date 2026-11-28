@@ -236,8 +236,9 @@ button:focus-visible {
   overflow-wrap: anywhere;
 }
 
-.queue-detail {
-  margin: 2px 0 8px;
+.queue-detail,
+.queue-server {
+  margin: 2px 0 0;
   font-size: 12px;
   line-height: 1.4;
   color: #5f6368;
@@ -249,6 +250,7 @@ button:focus-visible {
 
 .queue-bar {
   height: 6px;
+  margin-top: 8px;
   border-radius: 999px;
   background: #e1e3e6;
   overflow: hidden;

@@ -2,13 +2,13 @@
 
 Failure tests for the local recording and Drive upload. The architecture write-up is later.
 
-Run the logic checks with `node failure-checks.js`. Open the large-file page at `chrome-extension://ebimpijgjlfcbcplehdmkbbapjlpmefe/simulate.html`. It is not linked from the side panel. The default size is 64 MiB, written in 1 MiB pieces.
+Run the logic checks with `node extension/failure-checks.js`. Open the large-file page at `chrome-extension://ebimpijgjlfcbcplehdmkbbapjlpmefe/pages/simulate.html`. It is not linked from the side panel. The default size is 64 MiB, written in 1 MiB pieces.
 
 ## Failure tests
 
 | Check | Result |
 | --- | --- |
-| Range offset, 256 KiB chunk size, one job per recording, uploaded retry, dismissed job stays dismissed | Pass. `node failure-checks.js` |
+| Range offset, 256 KiB chunk size, one job per recording, uploaded retry, dismissed job stays dismissed | Pass. `node extension/failure-checks.js` |
 | 64 MiB file uploads in 8 MiB slices | Pass. The side panel showed 8.0 MB of 64 MB, then the same file as Uploaded. A second file showed 8.0 MB and then 32.0 MB of 64 MB. |
 | Close the side panel during upload | Pass. The panel was closed at 8.0 MB of 64 MB. That file later showed Uploaded. |
 | Reload the extension after at least one slice | Pass for a single file. The second 64 MiB upload was last seen at 32.0 MB of 64 MB, the extension was reloaded, and that same name then showed Uploaded once. No second card appeared. |

@@ -75,8 +75,9 @@ const context = {
   clearTimeout,
 };
 vm.createContext(context);
-vm.runInContext(fs.readFileSync(path.join(root, "drive-upload.js"), "utf8"), context);
-vm.runInContext(fs.readFileSync(path.join(root, "upload-queue.js"), "utf8"), context);
+const scripts = path.join(root, "scripts");
+vm.runInContext(fs.readFileSync(path.join(scripts, "drive-upload.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(scripts, "upload-queue.js"), "utf8"), context);
 
 (async () => {
   assert(context.offsetFromRange("bytes=0-1048575", 0) === 1048576, "range offset");

@@ -36,7 +36,7 @@ async function micPermissionState() {
 }
 
 async function openMicPage() {
-  const url = chrome.runtime.getURL("mic.html");
+  const url = chrome.runtime.getURL("pages/mic.html");
   try {
     const contexts = await chrome.runtime.getContexts({
       contextTypes: ["TAB"],
